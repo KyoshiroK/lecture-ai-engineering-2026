@@ -1,0 +1,425 @@
+AIエンジニアリング実践講座2026 第7回 実施ログ
+Lecture7_Log.txt
+作成日: 2026-12-01
+
+============================================================
+0. 注意事項
+============================================================
+本ファイルは、第7回の演習・宿題で実際に確認した主要なターミナル出力を、提出エビデンス用に整理したものです。
+AWSアカウントID、メールアドレス、APIキー、認証トークン、公開URL等は記載していません。
+<ACCOUNT_ID> 等は伏字です。
+
+============================================================
+1. Codespaces / ブランチ / 実行環境確認
+============================================================
+$ pwd
+/workspaces/lecture-ai-engineering-2026
+
+$ git status
+On branch main
+Your branch is up to date with 'origin/main'.
+nothing to commit, working tree clean
+
+$ git switch -c lec07
+Switched to a new branch 'lec07'
+
+$ git branch --show-current
+lec07
+
+$ terraform version
+Terraform v1.17.2
+on linux_amd64
+
+$ aws --version
+aws-cli/2.42.7 Python/3.14.10 Linux/6.8.0-1070-azure exe/x86_64.debian.13
+
+$ node --version
+v26.14.0
+
+============================================================
+2. AWS SSO / Student Role / Bedrock確認
+============================================================
+AWS SSO設定後、Student Roleでログインできることを確認した。
+
+$ aws sts get-caller-identity --profile lec07
+{
+    "UserId": "<REDACTED>",
+    "Account": "<ACCOUNT_ID>",
+    "Arn": "arn:aws:sts::<ACCOUNT_ID>:assumed-role/AWSReservedSSO_Student_.../<REDACTED>"
+}
+
+$ aws bedrock-runtime converse \
+  --model-id us.amazon.nova-lite-v1:0 \
+  --messages '[{"role":"user","content":[{"text":"Hello"}]}]' \
+  --query 'output.message.content[0].text' --output text
+Hello! How can I help you today? If you have any questions or need assistance with a topic, feel free to ask, and I'll do my best to provide you with useful information and insights. Whether it's about a specific subject, a problem you're facing, or just something you're curious about, I'm here to help. Just let me know what you need!
+
+============================================================
+3. Terraform state用S3バケット作成
+============================================================
+$ ./simplechat/scripts/setup-state-bucket.sh
+リージョン     : us-east-1
+state バケット : simplechat-tfstate-<ACCOUNT_ID>-us-east-1
+
+バケットを作成します。
+
+完了しました。terraform/backend.hcl を作成しました:
+bucket       = "simplechat-tfstate-<ACCOUNT_ID>-us-east-1"
+key          = "simplechat/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true
+
+============================================================
+4. Reactフロントエンドのビルド
+============================================================
+$ npm ci
+added 204 packages, and audited 205 packages in 13s
+30 packages are looking for funding
+found 0 vulnerabilities
+
+$ npm run build
+> bedrock-chatbot-frontend@0.2.0 build
+> vite build
+
+vite v8.3.8 building client environment for production...
+✓ 1458 modules transformed.
+computing gzip size...
+build/index.html                   0.84 kB │ gzip:   0.56 kB
+build/assets/index-CcxwEGk7.css  316.04 kB │ gzip:  31.11 kB
+build/assets/index-Y9S7VBKr.js   784.12 kB │ gzip: 219.42 kB
+✓ built in 842ms
+
+============================================================
+5. Terraform init / validate / 初回plan
+============================================================
+$ terraform init -backend-config=backend.hcl
+Initializing the backend...
+Successfully configured the backend "s3"!
+Initializing provider plugins...
+- Reusing version 6.73.0 of hashicorp/aws from the dependency lock file
+- Reusing version 2.8.1 of hashicorp/archive from the dependency lock file
+- Installed hashicorp/aws v6.73.0
+- Installed hashicorp/archive v2.8.1
+Terraform has been successfully initialized!
+
+$ terraform fmt -check
+(出力なし: 正常)
+
+$ terraform validate
+Success! The configuration is valid.
+
+$ terraform plan -out=day7.tfplan
+Plan: 36 to add, 0 to change, 0 to destroy.
+Saved the plan to: day7.tfplan
+
+主要Lambda plan:
+# aws_lambda_function.chat will be created
++ function_name = "simplechat-chat"
++ handler       = "index.lambda_handler"
++ memory_size   = 128
++ runtime       = "python3.14"
++ timeout       = 30
++ MODEL_ID      = "us.amazon.nova-lite-v1:0"
+
+============================================================
+6. 初回デプロイ
+============================================================
+$ terraform apply day7.tfplan
+Apply complete! Resources: 36 added, 0 changed, 0 destroyed.
+
+$ terraform output -raw cloudfront_distribution_id
+E2RGU7IC4FK34I
+
+============================================================
+7. 認証・チャット動作・CloudWatch Logs
+============================================================
+未ログイン状態でAPIを直接呼び出した結果:
+
+$ curl -i -X POST "$(terraform output -raw chat_api_endpoint)" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"hello"}'
+HTTP/2 401
+x-amzn-errortype: UnauthorizedException
+
+ブラウザから質問:
+AWSとは何ですか？1文で説明してください。
+
+CloudWatch Logs:
+2026-12-01T01:59:20.065000+00:00 ... Using model: us.amazon.nova-lite-v1:0
+2026-12-01T01:59:20.929000+00:00 ... Bedrock response: {"output":{"message":{"content":[{"text":"AWS（Amazon Web Services）は、Amazonが提供するクラウドコンピューティングサービスの総称です。"}],"role":"assistant"}},"stopReason":"end_turn","usage":{"inputTokens":11,"outputTokens":26,"totalTokens":37,"cacheReadInputTokenCount":0,"cacheWriteInputTokenCount":0}}
+2026-12-01T01:59:20.946000+00:00 ... REPORT ... Duration: 2816.19 ms  Billed Duration: 3174 ms  Memory Size: 128 MB  Max Memory Used: 90 MB  Init Duration: 357.78 ms
+
+============================================================
+8. 実装課題: Nova Lite -> Nova Micro 比較
+============================================================
+変更:
+model_id = "us.amazon.nova-micro-v1:0"
+
+plan:
+# aws_lambda_function.chat will be updated in-place
+~ "MODEL_ID" = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+Plan: 0 to add, 1 to change, 0 to destroy.
+
+apply:
+Apply complete! Resources: 0 added, 1 changed, 0 destroyed.
+
+Nova Micro 実測ログ:
+Using model: us.amazon.nova-micro-v1:0
+Bedrock response usage: inputTokens=11, outputTokens=62, totalTokens=73
+REPORT Duration: 2861.31 ms
+Billed Duration: 3196 ms
+Memory Size: 128 MB
+Max Memory Used: 90 MB
+Init Duration: 333.70 ms
+
+比較対象 Nova Lite:
+inputTokens=11, outputTokens=26, totalTokens=37
+Duration=2816.19 ms
+Max Memory Used=90 MB
+
+Nova Liteへ復帰:
+Plan: 0 to add, 1 to change, 0 to destroy.
+Apply complete! Resources: 0 added, 1 changed, 0 destroyed.
+No changes. Your infrastructure matches the configuration.
+Using model: us.amazon.nova-lite-v1:0
+
+============================================================
+9. 発展1: Gemini API
+============================================================
+GEMINI_API_KEY環境変数の存在確認:
+GEMINI_API_KEY is set
+
+CodespacesからGemini APIへ直接リクエストした結果:
+modelVersion: gemini-3.5-flash-lite
+usageMetadata:
+  promptTokenCount: 9
+  candidatesTokenCount: 37
+  totalTokenCount: 46
+  serviceTier: standard
+
+AWS Secrets ManagerへAPIキーを保存:
+$ aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string "$GEMINI_API_KEY"
+Name: simplechat/gemini-api-key
+ARN: arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:simplechat/gemini-api-key-...
+
+Gemini版Terraform plan:
+Plan: 1 to add, 1 to change, 0 to destroy.
+# aws_iam_role_policy.chat_lambda_gemini_secret will be created
+# aws_lambda_function.chat will be updated in-place
++ GEMINI_SECRET_ARN
+~ MODEL_ID = "us.amazon.nova-lite-v1:0" -> "gemini-3.5-flash-lite"
+~ source_code_hash updated
+
+apply:
+Apply complete! Resources: 1 added, 1 changed, 0 destroyed.
+
+Lambda -> Gemini 実測ログ:
+Using model: gemini-3.5-flash-lite
+Gemini response usageMetadata:
+  promptTokenCount: 12
+  candidatesTokenCount: 41
+  totalTokenCount: 53
+  serviceTier: standard
+REPORT Duration: 3120.86 ms
+Billed Duration: 3477 ms
+Memory Size: 128 MB
+Max Memory Used: 92 MB
+Init Duration: 355.15 ms
+
+Bedrock版へ復帰:
+Plan: 0 to add, 1 to change, 1 to destroy.
+# aws_iam_role_policy.chat_lambda_gemini_secret will be destroyed
+# aws_lambda_function.chat will be updated in-place
+- GEMINI_SECRET_ARN
+~ MODEL_ID = "gemini-3.5-flash-lite" -> "us.amazon.nova-lite-v1:0"
+Apply complete! Resources: 0 added, 1 changed, 1 destroyed.
+No changes. Your infrastructure matches the configuration.
+Using model: us.amazon.nova-lite-v1:0
+
+============================================================
+10. 発展2-1: Blue/Green カナリア
+============================================================
+Blue/Green基盤を作成するplan:
+Plan: 3 to add, 3 to change, 2 to destroy.
+# aws_api_gateway_deployment.chatbot must be replaced
+# aws_api_gateway_integration.chat_post will be updated in-place
+# aws_api_gateway_stage.prod will be updated in-place
+# aws_lambda_alias.live will be created
+# aws_lambda_function.chat will be updated in-place
+# aws_lambda_permission.api_gateway must be replaced
+
+apply:
+Apply complete! Resources: 3 added, 3 changed, 2 destroyed.
+
+最初のLambda Version:
+$ terraform output -raw chat_lambda_latest_version
+1
+
+Blue Version 1確認:
+Using model: us.amazon.nova-lite-v1:0
+ログストリーム: [1]
+Duration: 2723.55 ms
+Input: 11 / Output: 30 / Total: 41 tokens
+
+Green設定:
+model_id       = "us.amazon.nova-micro-v1:0"
+stable_version = "1"
+canary_weight  = 0.1
+
+Greenカナリアplan:
+Plan: 0 to add, 2 to change, 0 to destroy.
+# aws_lambda_alias.live will be updated in-place
+# aws_lambda_function.chat will be updated in-place
+
+apply:
+Apply complete! Resources: 0 added, 2 changed, 0 destroyed.
+
+Green Version:
+$ terraform output -raw chat_lambda_latest_version
+2
+
+liveを30回呼び出した実測:
+     27 1
+      3 2
+
+ログ確認:
+Version 1 = us.amazon.nova-lite-v1:0
+Version 2 = us.amazon.nova-micro-v1:0
+Green Error = 0
+Green通常時Duration = 489.53 ms, 431.02 ms
+Green通常時平均 = 460.28 ms
+stopReason = end_turn
+回答内容も成立
+
+Version 2へ全面切替するplan:
+Plan: 0 to add, 1 to change, 0 to destroy.
+# aws_lambda_alias.live will be updated in-place
+~ function_version = "1" -> "2"
+- routing_config (Version 2 weight 0.1 -> null)
+
+apply:
+Apply complete! Resources: 0 added, 1 changed, 0 destroyed.
+
+全面切替後30回:
+     30 2
+
+Version 1への切り戻しplan:
+Plan: 0 to add, 1 to change, 0 to destroy.
+~ function_version = "2" -> "1"
+
+切り戻し実測時間:
+real    0m12.561s
+user    0m4.165s
+sys     0m0.843s
+
+切り戻し後30回:
+     30 1
+
+============================================================
+11. 発展2-2: GitHub Copilot AgentによるBlue/Green判断
+============================================================
+使用AI:
+VS Code GitHub Copilot Agent
+
+Green変更:
+simplechat/lambda/index.py
+inferenceConfig.maxTokens: 512 -> 16
+
+承認① - デプロイ前plan:
+AWS実行先はTerraform許可アカウントと一致（IDは非表示）
+Region: us-east-1
+変更ファイル: index.pyのみ
+Terraform / Python検証: 成功
+Plan: 0 to add, 1 to change, 0 to destroy.
+変更対象: aws_lambda_function.chat のin-place更新のみ
+destroy / replace: なし
+stable_version = "1"
+canary_weight = 0
+
+人間がplanを確認後、承認。
+
+承認② - AIによるカナリア評価:
+Blue Version 1: 51回
+Green Version 3: 9回
+Blue Error: 0件
+Green Error: 0件
+
+コールドスタート除外後平均Duration:
+Blue: 682.21 ms
+Green: 360.15 ms
+
+stopReason:
+Blue: end_turn
+Green: max_tokens
+
+Green回答の例:
+"If you have any questions or need"
+-> 回答が途中で終了していることを確認。
+
+判断基準:
+Green Error 0件                         : 満たす
+Green Duration <= Blueの2倍            : 満たす
+Green回答が途中で切れない              : 満たさない
+Green stopReason != max_tokens          : 満たさない
+Green実行が3件以上                     : 満たす
+コールドスタート除外                   : 適用済み
+
+AI提案:
+Green Version 3への全面切替ではなく、Blue Version 1への切り戻し。
+
+人間が実際の報告・ログ・基準を確認し、切り戻しを承認。
+
+承認③ - 切り戻しplan:
+Plan: 0 to add, 1 to change, 0 to destroy.
+変更対象: aws_lambda_alias.liveのみ
+stable_version = "1"
+canary_weight = 0
+destroy / replace: なし
+適用後: Version 1へ100%
+
+切り戻し後の最終確認:
+Version 1: 30件
+その他Version: 0件
+カナリア重み: なし
+
+Copilot Agentで観測したトラブル:
+- 「申し訳ございません。問題が発生しました。」
+- Execution failed: 400 The requested model is not supported.
+- AWS実行先確認時に一度停止したが、既存AWS Profile "lec07" を指定して再開。
+
+============================================================
+12. 片付け
+============================================================
+Terraform destroy前:
+Plan: 0 to add, 0 to change, 37 to destroy.
+
+$ terraform destroy
+Destroy complete! Resources: 37 destroyed.
+
+Gemini API Key Secret削除:
+$ aws secretsmanager delete-secret \
+  --secret-id simplechat/gemini-api-key \
+  --force-delete-without-recovery
+Name: simplechat/gemini-api-key
+DeletionDate: 2026-12-01T05:37:25.126000+00:00
+
+state用S3バケット削除:
+state に管理中のリソースはありません。
+Versions: 46 件を削除しました。
+DeleteMarkers: 30 件を削除しました。
+バケット simplechat-tfstate-<ACCOUNT_ID>-us-east-1 を削除しました。
+
+============================================================
+13. 最終まとめ
+============================================================
+実施範囲:
+- 演習 STEP 1-6相当
+- 宿題 基礎
+- 宿題 実装
+- 発展1 Gemini API
+- 発展2-1 Blue/Greenカナリア・全面切替・切り戻し
+- 発展2-2 GitHub Copilot Agentによる3段階の人間承認付きBlue/Green評価
+- AWSリソース、Secrets Manager Secret、Terraform state用S3バケットの片付け
+
+本ログに記載した数値は、講座実施中にターミナルまたはCloudWatch Logsで実際に確認した値を使用しています。
