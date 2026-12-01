@@ -75,13 +75,13 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展2
+- どこまで進んだか：発展2-2
 - やったこと：
   - 基礎：AWS上へSimple Chatをデプロイし、Cognito認証後のチャット、未認証APIへのアクセス制御、Lambdaログを確認した。
   - 実装：モデルをNova LiteからNova Microへ1か所だけ変更し、plan確認、再デプロイ、同一質問による比較、Nova Liteへの復元まで行った。
   - 発展1：LLM接続先をAmazon BedrockからGemini APIへ変更し、AWS Secrets Manager経由でAPIキーを渡してLambdaからの呼び出しを確認した。その後Bedrock版へ戻した。
   - 発展2-1：Lambda Versionと`live`エイリアスを使用してBlue/Green構成を作成し、90%/10%のカナリア、Greenへの全面切替、Blueへの切り戻しまで実施した。
-  - 発展2-2：VS CodeのGitHub Copilot Agentを使った実施を試みたが、短いメッセージでも「申し訳ございません。問題が発生しました。」となり、AIによる操作を開始できなかった。
+  - 発展2-2：VS CodeのGitHub Copilot Agentに、maxTokensを512から16へ変更したGreenの作成、カナリア評価、切り戻しを実行させた。①デプロイ前、②カナリア評価後、③切り戻しplan適用前にAgentを停止させ、plan・ログ・実測結果を自分で確認して承認した。GreenはError 0件でBlueより高速だったが、stopReason = max_tokensとなり回答も途中で切れていたため、全面切替せずBlue Version 1へ切り戻した。切り戻し後は30回すべてVersion 1であることを確認した。
 
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：CloudFrontの公開画面からCognito認証後に質問を送信し、Amazon Nova Liteから回答が返ることを確認した。CloudWatch Logsでは`us.amazon.nova-lite-v1:0`、input 11 tokens、output 26 tokens、total 37 tokens、Lambda Duration 2816.19 ms、Max Memory Used 90 MBを実測した。
@@ -91,7 +91,8 @@
 - AI ツールを使った箇所と、自分で確かめた範囲：
   - Microsoft Copilotを手順確認、Terraform差分の整理、実測結果の比較、`answer.md`の整理に使用した。
   - AWS CLI、Terraform、curl、CloudWatch Logsの各コマンドは自分でCodespaces上で実行し、plan/applyの件数、モデル名、トークン数、応答時間、Blue/Greenの実行回数、切り戻し時間を実際の出力で確認した。
-  - 発展2-2ではVS CodeのGitHub Copilot Agentを利用しようとしたが、Copilot Chatで短いメッセージにもエラーが発生し、AIによるTerraform操作には進めなかった。
+  - 発展2-2ではVS CodeのGitHub Copilot Agentを使用し、Greenの変更、plan作成、カナリア試験、CloudWatch Logsの解析、切り戻しplan作成、適用後の確認を行わせた。Agentがコマンド実行を求めるたびに内容を確認し、Allow Onceで個別に許可した。特にterraform applyの前ではAgentを停止させ、planの件数、変更対象、destroy／replaceの有無、カナリアの実測結果、stopReason、回答内容を自分でも確認してから承認した。
+
 
 - 気づき・疑問：
   Terraformではapply前のplan確認によって、意図しない削除や置き換えを防げることを実感した。特にBlue/GreenではLambda VersionとAliasを使うことで、古いVersionを残したまま一部の通信だけをGreenへ流し、問題時には短時間でBlueへ戻せた。一方、AIにインフラ操作を任せる場合はAI自身の利用可否やエラーも作業成立の条件になるため、AIの報告だけでなくplan・ログ・実際の実行結果を人が確認する必要があると感じた。
@@ -142,7 +143,7 @@
 - API キーの渡し方：
   APIキーをコード、`terraform.tfvars`、Terraform stateへ平文で保存しないよう、AWS CLIからAWS Secrets Managerの`simplechat/gemini-api-key`へ保存した。TerraformではSecretのARNだけをLambda環境変数`GEMINI_SECRET_ARN`へ渡し、Lambda実行時に`secretsmanager:GetSecretValue`で取得した。
 - 観測した失敗と、その原因・修正の根拠：
-  Codespacesからの最小API呼び出し、およびLambda経由の呼び出しはいずれも成功し、今回の実測では400、401、403、404、429等のAPIエラーは観測されなかった。APIキーを直接コードへ書かずSecrets Managerを使用することで、APIキーがGitやTerraform stateへ残らない構成とした。
+  Gemini APIへの接続については、Codespacesからの最小API呼び出し、およびLambda経由の呼び出しはいずれも成功し、今回の実測では400、401、403、404、429等のAPIエラーは観測しなかった。APIキーについては、コードやTerraform stateへ平文で残ることを避けるため、AWS Secrets Managerに保存し、LambdaにはSecretのARNのみを環境変数として渡す構成とした。
 - 動作の結果（Lambda のログなど）：
   Codespacesからの直接APIテストでは、prompt 9 tokens、candidates 37 tokens、total 46 tokensだった。
     
@@ -313,3 +314,4 @@
 - 片付けの状況：済
 - `terraform destroy` の最後の行：`Destroy complete! Resources: 37 destroyed.`
 - state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：`バケット simplechat-tfstate-<ACCOUNT_ID>-us-east-1 を削除しました。`
+- 発展1で作成したSecrets Managerのsimplechat/gemini-api-key：削除済み
