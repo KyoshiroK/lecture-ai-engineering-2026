@@ -1,0 +1,27 @@
+name: Quality Gate
+'on':
+  pull_request: null
+  workflow_dispatch: null
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PYDANTIC_AI_NO_BANNER: '1'
+    steps:
+    - uses: actions/checkout@v6
+    - name: Install uv and dependencies
+      run: 'pipx install uv
+
+        uv sync --frozen'
+    - name: Stage 0 tests
+      run: uv run python -m app.gate --stage 0 --no-record
+    - name: Stage 1 regression
+      if: env.GEMINI_API_KEY != ''
+      run: uv run python -m app.gate --no-record
+    - name: API key warning
+      if: env.GEMINI_API_KEY == ''
+      run: echo API_KEY_NOT_CONFIGURED
